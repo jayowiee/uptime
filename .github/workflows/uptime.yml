@@ -1,0 +1,45 @@
+name: uptime
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  actions: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check /health (one retry)
+        id: health
+        run: |
+          for attempt in 1 2; do
+            if curl -fsS --max-time 20 "${{ vars.HEALTH_URL }}" | grep -q '"ok":true'; then
+              echo "up=true" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            sleep 20
+          done
+          echo "up=false" >> "$GITHUB_OUTPUT"
+
+      - name: Tell the phone it is down
+        if: steps.health.outputs.up == 'false'
+        run: |
+          curl -fsS -H "Title: Halo is unreachable" -H "Priority: urgent" -H "Tags: rotating_light" \
+            -d "${{ vars.HEALTH_URL }} did not answer ok twice in a row." \
+            "https://ntfy.sh/${{ secrets.NTFY_TOPIC }}"
+
+      - name: Tell the phone it is back
+        if: steps.health.outputs.up == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow uptime --limit 2 --json conclusion --jq '.[1].conclusion // "success"')
+          if [ "$last" = "failure" ]; then
+            curl -fsS -H "Title: Halo is back" -H "Tags: white_check_mark" -d "Reachable again." "https://ntfy.sh/${{ secrets.NTFY_TOPIC }}"
+          fi
+
+      - name: Fail the run when down
+        if: steps.health.outputs.up == 'false'
+        run: exit 1
